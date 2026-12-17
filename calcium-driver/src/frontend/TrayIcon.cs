@@ -1,186 +1,124 @@
 using System.Runtime.InteropServices;
 using Win32.SimpleGui;
+using static Win32.SimpleGui.NativeBindings;
 
-internal sealed unsafe partial class TrayIcon : IDisposable
+public sealed unsafe partial class Frontend
 {
-    const uint IconId = 1;
-    const uint TrayMessage = 0x8001; // WM_APP + 1
-    const uint WM_SYSCOMMAND = 0x0112;
-    const uint WM_CONTEXTMENU = 0x007B;
-    const uint WM_LBUTTONUP = 0x0202;
-    const uint SC_MINIMIZE = 0xF020;
-    const uint NIN_SELECT = 0x0400;
-    const uint NIN_KEYSELECT = 0x0401;
-    const int SW_HIDE = 0;
-
-    const uint NIM_ADD = 0;
-    const uint NIM_MODIFY = 1;
-    const uint NIM_DELETE = 2;
-    const uint NIM_SETFOCUS = 3;
-    const uint NIM_SETVERSION = 4;
-    const uint NIF_MESSAGE = 0x01;
-    const uint NIF_ICON = 0x02;
-    const uint NIF_TIP = 0x04;
-    const uint NIF_SHOWTIP = 0x80;
-    const uint NOTIFYICON_VERSION_4 = 4;
-
-    const uint MF_GRAYED = 1;
-    const uint MF_SEPARATOR = 0x0800;
-    const uint TPM_RIGHTBUTTON = 2;
-    const uint TPM_BOTTOMALIGN = 0x20;
-    const uint TPM_NONOTIFY = 0x80;
-    const uint TPM_RETURNCMD = 0x100;
-    const uint CalibrateId = 1;
-    const uint QuitId = 2;
-
+    const uint IconId = 1, TrayMessage = 0x8001, CalibrationDone = 0x8002;
+    const uint WM_ACTIVATE = 6, WM_TIMER = 0x113, WM_CONTEXTMENU = 0x7B, WM_LBUTTONUP = 0x202;
+    const uint NIN_SELECT = 0x400, NIN_KEYSELECT = 0x401;
+    const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETFOCUS = 3, NIM_SETVERSION = 4;
+    const uint NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4, NIF_SHOWTIP = 0x80;
+    const uint MF_CHECKED = 8, MF_SEPARATOR = 0x800, MF_GRAYED = 1;
+    const uint TPM_RIGHTBUTTON = 2, TPM_RIGHTALIGN = 8, TPM_NONOTIFY = 0x80, TPM_RETURNCMD = 0x100;
+    const nint RetryIcon = 1, RefreshStatus = 2, SaveSpeed = 3;
     static readonly uint TaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
 
-    readonly Window _window;
-    readonly nint _icon;
-    readonly Func<(string Text, bool CanCalibrate)> _getStatus;
-    readonly Action _calibrate;
-    bool _registered;
-    bool _menuOpen;
-
+    bool _registered, _submenuOpen;
     nint Hwnd => _window.Hwnd;
-
-    public TrayIcon(Window window, nint icon, Func<(string Text, bool CanCalibrate)> getStatus, Action calibrate)
-    {
-        _window = window;
-        _icon = icon;
-        _getStatus = getStatus;
-        _calibrate = calibrate;
-    }
-
-    public void SetEnabled(bool enabled)
-    {
-        if (!enabled)
-        {
-            Dispose();
-            return;
-        }
-
-        _window.OnNativeMessage = HandleWindowMessage;
-        if (!RegisterIcon() && !IsWindowVisible(Hwnd)) RestoreWindow();
-    }
-
-    bool TryHideWindow()
-    {
-        if (!RegisterIcon()) return false;
-        if (IsWindowVisible(Hwnd))
-            NativeBindings.ShowWindow(Hwnd, SW_HIDE);
-        return true;
-    }
-
-    void RestoreWindow()
-    {
-        if (!IsWindowVisible(Hwnd) || NativeBindings.IsIconic(Hwnd))
-        {
-            // The host's startup flags can override its first ShowWindow call.
-            _window.State = Window.WindowState.Normal;
-            _window.State = Window.WindowState.Normal;
-        }
-        SetForegroundWindow(Hwnd);
-    }
-
     NotifyIconData IconData() => new() { Size = (uint)sizeof(NotifyIconData), Window = Hwnd, Id = IconId };
 
-    bool RegisterIcon()
+    void RegisterIcon()
     {
-        if (_icon == 0) return false;
-
         var data = IconData();
         data.Flags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.Callback = TrayMessage;
-        data.Icon = _icon;
+        data.Icon = _window.Icon.SmallHandle;
         "Calcium".AsSpan().CopyTo(new Span<char>(data.Tooltip, 128));
-        // Explorer can drop its registration before the TaskbarCreated broadcast reaches us.
-        if (_registered && Shell_NotifyIconW(NIM_MODIFY, &data)) return true;
+        if (_registered && Shell_NotifyIconW(NIM_MODIFY, &data)) return;
 
         _registered = false;
         if (Shell_NotifyIconW(NIM_ADD, &data))
         {
-            data.Version = NOTIFYICON_VERSION_4;
+            data.Version = 4;
             if (Shell_NotifyIconW(NIM_SETVERSION, &data))
             {
                 _registered = true;
-                return true;
+                KillTimer(Hwnd, RetryIcon);
+                return;
             }
-
             Shell_NotifyIconW(NIM_DELETE, &data);
         }
-
-        Utilities.Log("Could not register the Calcium tray icon.");
-        return false;
+        // Explorer may still be starting. Only retry while registration is missing.
+        SetTimer(Hwnd, RetryIcon, 2000, 0);
     }
 
-    void RemoveIcon()
+    void ShowPopup(bool keyboard)
     {
-        if (!_registered) return;
-        _registered = false;
-        var data = IconData();
-        Shell_NotifyIconW(NIM_DELETE, &data);
+        if (_submenuOpen || _confirming) return;
+        var id = new NotifyIconIdentifier { Size = (uint)sizeof(NotifyIconIdentifier), Window = Hwnd, Id = IconId };
+        if (Shell_NotifyIconGetRect(&id, out var rect) < 0)
+        {
+            if (!GetCursorPos(out var cursor)) return;
+            rect = new RECT { Left = cursor.X, Right = cursor.X, Top = cursor.Y, Bottom = cursor.Y };
+        }
+        var work = WorkArea(rect);
+        int width = Application.ScaleDip(Width), height = Application.ScaleDip(Height);
+        int gap = Application.ScaleDip(7);
+        int x = Math.Clamp(rect.Right - width, work.Left, Math.Max(work.Left, work.Right - width));
+        int y = rect.Top - height - gap;
+        if (y < work.Top) y = rect.Bottom + gap;
+        y = Math.Clamp(y, work.Top, Math.Max(work.Top, work.Bottom - height));
+
+        UpdateStatus();
+        Highlight(keyboard ? 0 : -1);
+        // SetWindowPos avoids the host's STARTUPINFO overriding the first ShowWindow.
+        SetWindowPos(Hwnd, -1, x, y, width, height, 0x40 /* SWP_SHOWWINDOW */);
+        SetForegroundWindow(Hwnd);
+        SetFocus(Hwnd);
+        SetTimer(Hwnd, RefreshStatus, 250, 0);
     }
 
-    void ShowMenu()
+    void HidePopup()
     {
-        if (_menuOpen) return;
-        nint menu = CreatePopupMenu();
+        KillTimer(Hwnd, RefreshStatus);
+        FlushSpeed();
+        ShowWindow(Hwnd, 0);
+    }
+
+    static RECT WorkArea(RECT anchor)
+    {
+        var monitor = new MonitorInfo { Size = (uint)sizeof(MonitorInfo) };
+        if (!GetMonitorInfoW(MonitorFromRect(in anchor, 2), ref monitor))
+            throw new InvalidOperationException("Could not locate notification area.");
+        return monitor.Work;
+    }
+
+    void ChooseTracker()
+    {
+        if (_submenuOpen) return;
+        var state = State.Current;
+        var serials = state.Devices.Values.Where(d => d.IsTracker).Select(d => d.SerialNumber)
+            .Distinct().Order(StringComparer.Ordinal).ToArray();
+        var menu = CreatePopupMenu();
         if (menu == 0) return;
-
-        uint command;
+        _submenuOpen = true;
         try
         {
-            var (status, canCalibrate) = _getStatus();
-            if (!AppendMenuW(menu, MF_GRAYED, 0, status) ||
-                !AppendMenuW(menu, MF_SEPARATOR, 0, null) ||
-                !AppendMenuW(menu, canCalibrate ? 0u : MF_GRAYED, CalibrateId, "Calibrate") ||
-                !AppendMenuW(menu, 0, QuitId, "Quit"))
-                return;
-
-            uint flags = TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD;
-            var id = new NotifyIconIdentifier { Size = (uint)sizeof(NotifyIconIdentifier), Window = Hwnd, Id = IconId };
-            int x, y;
-            if (Shell_NotifyIconGetRect(&id, out var rect) >= 0)
+            var selected = state.Target?.Serial;
+            for (int i = 0; i < serials.Length; i++)
             {
-                x = rect.Left;
-                y = rect.Top;
-                flags |= TPM_BOTTOMALIGN;
+                string text = serials[i].Replace("&", "&&") + " (Tracker)";
+                AppendMenuW(menu, selected == serials[i] ? MF_CHECKED : 0, (nuint)(i + 1), text);
             }
-            else
-            {
-                if (!GetCursorPos(out var cursor)) return;
-                x = cursor.X;
-                y = cursor.Y;
-            }
+            if (serials.Length == 0) AppendMenuW(menu, MF_GRAYED, 0, "No trackers connected");
+            AppendMenuW(menu, MF_SEPARATOR, 0, null);
+            AppendMenuW(menu, selected == null ? MF_CHECKED : 0, (nuint)serials.Length + 1, "Disable Space Correction");
 
-            SetForegroundWindow(Hwnd);
-            _menuOpen = true;
-            command = TrackPopupMenu(menu, flags, x, y, 0, Hwnd, 0);
+            GetWindowRect(Hwnd, out var popup);
+            GetWindowRect(_tracker.Hwnd, out var row);
+            bool left = WorkArea(popup).Right - popup.Right < Application.ScaleDip(260);
+            uint flags = TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD | (left ? TPM_RIGHTALIGN : 0);
+            uint command = TrackPopupMenu(menu, flags, left ? popup.Left : popup.Right, row.Top, 0, Hwnd, 0);
+            if (!_registered || command == 0) return;
+            state.Select(command > serials.Length ? null : serials[command - 1]);
+            UpdateStatus();
         }
         finally
         {
-            _menuOpen = false;
+            _submenuOpen = false;
             DestroyMenu(menu);
-            // Let Windows switch back to the owner so the next tray menu opens normally.
-            if (_registered) NativeBindings.PostMessageW(Hwnd, 0, 0, 0); // WM_NULL
-        }
-
-        if (!_registered) return; // the window can close inside the native menu loop
-        switch (command)
-        {
-            case CalibrateId:
-                _calibrate();
-                RestoreWindow();
-                break;
-            case QuitId:
-                RestoreWindow();
-                NativeBindings.PostMessageW(Hwnd, NativeBindings.WM_CLOSE, 0, 0);
-                break;
-            default:
-                var data = IconData();
-                Shell_NotifyIconW(NIM_SETFOCUS, &data);
-                break;
+            if (_registered) PostMessageW(Hwnd, 0, 0, 0);
         }
     }
 
@@ -190,43 +128,56 @@ internal sealed unsafe partial class TrayIcon : IDisposable
         {
             if (message == TrayMessage && _registered && ((nuint)lParam >> 16 & 0xFFFF) == IconId)
             {
-                switch ((uint)lParam & 0xFFFF)
-                {
-                    case WM_LBUTTONUP:
-                    case NIN_SELECT:
-                    case NIN_KEYSELECT:
-                        RestoreWindow();
-                        break;
-                    case WM_CONTEXTMENU:
-                        ShowMenu();
-                        break;
-                }
+                uint action = (uint)lParam & 0xFFFF;
+                if (action is WM_LBUTTONUP or NIN_SELECT or NIN_KEYSELECT or WM_CONTEXTMENU)
+                    ShowPopup(action == NIN_KEYSELECT);
                 return true;
             }
-
-            if (message == WM_SYSCOMMAND && ((uint)wParam & 0xFFF0) == SC_MINIMIZE)
-                return TryHideWindow();
-
-            if (message == NativeBindings.WM_DESTROY)
-                Dispose();
-            else if (message == NativeBindings.WM_CLOSE && _menuOpen)
-                EndMenu();
-            else if (message == TaskbarCreated && TaskbarCreated != 0 && !RegisterIcon() && !IsWindowVisible(Hwnd))
-                RestoreWindow();
+            if (message == TaskbarCreated && message != 0) RegisterIcon();
+            switch (message)
+            {
+                case WM_TIMER when wParam == RetryIcon: RegisterIcon(); break;
+                case WM_TIMER when wParam == RefreshStatus: UpdateStatus(); break;
+                case WM_TIMER when wParam == SaveSpeed: FlushSpeed(); break;
+                case CalibrationDone:
+                    Application.PlaySound(MessageBoxIcon.Information);
+                    UpdateStatus();
+                    break;
+                case WM_ACTIVATE when (wParam & 0xffff) == 0 && !_confirming:
+                    HidePopup();
+                    break;
+                case WM_CLOSE:
+                    if (_submenuOpen) EndMenu();
+                    break;
+                case WM_DESTROY:
+                    FlushSpeed();
+                    if (_registered)
+                    {
+                        var data = IconData();
+                        Shell_NotifyIconW(NIM_DELETE, &data);
+                        _registered = false;
+                    }
+                    break;
+            }
         }
-        catch (Exception ex)
-        {
-            Utilities.Log($"Calcium tray error: {ex.Message}");
-        }
+        catch (Exception ex) { Utilities.Log($"Tray error: {ex.Message}"); }
         return false;
     }
 
-    public void Dispose()
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo
     {
-        _window.OnNativeMessage = null;
-        if (_menuOpen) EndMenu();
-        RemoveIcon();
+        public uint Size;
+        public RECT Bounds, Work;
+        public uint Flags;
     }
+
+    [LibraryImport("user32.dll")] private static partial nint MonitorFromRect(in RECT rect, uint flags);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+    [LibraryImport("user32.dll")] private static partial nint SetFocus(nint hwnd);
+    [LibraryImport("user32.dll")] private static partial short GetKeyState(int key);
+    [LibraryImport("user32.dll")] private static partial nint SetThreadDpiAwarenessContext(nint context);
 
     [StructLayout(LayoutKind.Sequential)]
     struct NotifyIconData
@@ -273,10 +224,6 @@ internal sealed unsafe partial class TrayIcon : IDisposable
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetForegroundWindow(nint window);
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool IsWindowVisible(nint window);
 
     [LibraryImport("user32.dll")]
     private static partial nint CreatePopupMenu();
