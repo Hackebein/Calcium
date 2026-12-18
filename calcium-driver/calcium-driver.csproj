@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>driver_01calcium</AssemblyName>
-    <RootNamespace>Calcium</RootNamespace>
-    <Product>Calcium — Hackebein's Fork</Product>
+    <RootNamespace>CalciumTray</RootNamespace>
+    <Product>CalciumTray</Product>
     <AssemblyTitle>$(Product)</AssemblyTitle>
     <Company>Hackebein</Company>
     <ApplicationIcon>icon.ico</ApplicationIcon>

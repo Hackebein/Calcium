@@ -21,7 +21,7 @@ if not exist "%vr%\bin\win64\vrserver.exe" goto missing
 
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (Get-Process vrserver -ErrorAction SilentlyContinue) {exit 1}"
 if errorlevel 1 (
-    echo Quit SteamVR before changing Calcium, then try again.
+    echo Quit SteamVR before changing CalciumTray, then try again.
     exit /b 1
 )
 
@@ -31,7 +31,7 @@ set "files=driver.vrdrivermanifest settings\default.vrsettings bin\win64\driver_
 for %%f in (%files%) do if exist "%dest%\%%f\" goto failed
 if "%action%"=="uninstall" goto remove
 for %%f in (%files%) do if not exist "%src%\%%f" (
-    echo Extract the entire Calcium ZIP before installing.
+    echo Extract the entire CalciumTray ZIP before installing.
     exit /b 1
 )
 for %%d in (bin\win64 settings) do if not exist "%dest%\%%d\" (
@@ -40,7 +40,7 @@ for %%d in (bin\win64 settings) do if not exist "%dest%\%%d\" (
 for %%f in (%files%) do (
     copy /b /y "%src%\%%f" "%dest%\%%f" >nul || goto failed
 )
-echo Calcium (Hackebein's Fork) installed. Start SteamVR and look for the Calcium tray icon.
+echo CalciumTray installed. Start SteamVR and look for the icon in the Windows tray.
 exit /b 0
 
 :remove
@@ -51,7 +51,7 @@ for %%f in (%files%) do if exist "%dest%\%%f" (
 rem Non-recursive removal leaves folders containing other files alone.
 for %%d in (bin\win64 bin settings) do rd "%dest%\%%d" 2>nul
 rd "%dest%" 2>nul
-echo Calcium removed. Your calibration and settings were kept.
+echo CalciumTray removed. Your calibration and settings were kept.
 exit /b 0
 
 :missing
@@ -59,5 +59,5 @@ echo SteamVR was not found. Drag your SteamVR folder onto this script.
 exit /b 1
 
 :failed
-echo Could not %action% Calcium. Check write access to "%dest%".
+echo Could not %action% CalciumTray. Check write access to "%dest%".
 exit /b 1

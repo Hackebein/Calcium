@@ -12,6 +12,8 @@ using static Windows.Win32.UI.WindowsAndMessaging.TRACK_POPUP_MENU_FLAGS;
 
 public sealed unsafe class Frontend : IDisposable
 {
+    const string ProductName = "CalciumTray";
+    const string QuitTitle = "Quit " + ProductName;
     const uint TrayMessage = WM_APP + 1, CalibrationDone = WM_APP + 2;
     const uint KeyboardSelect = NIN_SELECT | NINF_KEY;
     const int RetryIcon = 1, RefreshStatus = 2;
@@ -30,7 +32,7 @@ public sealed unsafe class Frontend : IDisposable
 
     public Frontend()
     {
-        _thread = new Thread(Run) { Name = "Calcium tray", IsBackground = true };
+        _thread = new Thread(Run) { Name = ProductName, IsBackground = true };
         _thread.SetApartmentState(ApartmentState.STA);
         _thread.Start();
     }
@@ -45,13 +47,13 @@ public sealed unsafe class Frontend : IDisposable
             _icon = new()
             {
                 cbSize = (uint)sizeof(NOTIFYICONDATAW),
-                hWnd = CreateWindowEx(WINDOW_EX_STYLE.WS_EX_TOOLWINDOW, "STATIC", "Calcium", WINDOW_STYLE.WS_POPUP, 0, 0, 0, 0),
+                hWnd = CreateWindowEx(WINDOW_EX_STYLE.WS_EX_TOOLWINDOW, "STATIC", ProductName, WINDOW_STYLE.WS_POPUP, 0, 0, 0, 0),
                 uID = 1,
                 uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
                 uCallbackMessage = TrayMessage,
                 // The SDK embeds ApplicationIcon as resource 32512 (IDI_APPLICATION).
                 hIcon = LoadIcon(GetModuleHandle("driver_01calcium.dll"), IDI_APPLICATION),
-                szTip = "Calcium — Hackebein's Fork",
+                szTip = ProductName,
                 Anonymous = { uVersion = NOTIFYICON_VERSION_4 }
             };
             if (Window.IsNull || !SetWindowSubclass(Window, callback, 1, 0))
@@ -198,8 +200,8 @@ public sealed unsafe class Frontend : IDisposable
                 state.WriteToDisk();
             }
             else if (command == Quit && MessageBox(Window,
-                "Quit Calcium? Tracking correction will stop until you restart SteamVR.",
-                "Quit Calcium", MB_OKCANCEL | MB_ICONQUESTION) == MESSAGEBOX_RESULT.IDOK)
+                QuitTitle + "? Tracking correction will stop until you restart SteamVR.",
+                QuitTitle, MB_OKCANCEL | MB_ICONQUESTION) == MESSAGEBOX_RESULT.IDOK)
                 PostMessage(Window, WM_CLOSE, 0, 0);
         }
         finally

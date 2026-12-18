@@ -1,4 +1,4 @@
-name: Release Calcium
+name: Release CalciumTray
 on:
   workflow_dispatch:
     inputs:
@@ -40,10 +40,10 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: calcium-win-x64
+          name: CalciumTray-win-x64
           path: dist/calcium-win-x64.zip
           if-no-files-found: error
 
       - name: Create draft for verification
         shell: pwsh
-        run: gh release create $env:TAG dist/calcium-win-x64.zip --target $env:GITHUB_SHA --title "Calcium — Hackebein's Fork $env:TAG" --draft --generate-notes
+        run: gh release create $env:TAG dist/calcium-win-x64.zip --target $env:GITHUB_SHA --title "CalciumTray $env:TAG" --draft --generate-notes
