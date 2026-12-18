@@ -1,4 +1,5 @@
 bin/
 obj/
 .vscode
-calcium-installer/driver/
+dist/
+.local/

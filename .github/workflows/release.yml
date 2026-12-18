@@ -1,6 +1,11 @@
-name: release
+name: Release CalciumTray
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: New release tag (for example v2-tray.2)
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -8,54 +13,37 @@ permissions:
 concurrency: release
 
 jobs:
-  build:
+  release:
+    if: github.repository == 'Hackebein/CalciumTray' && github.ref == 'refs/heads/tray'
     runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: 'recursive'
+          fetch-depth: 0
+
+      - name: Check release tag
+        shell: pwsh
+        run: |
+          if ($env:TAG -cnotmatch '^v\d+-tray\.\d+$') { throw 'Expected a tag like v2-tray.2.' }
+          if (git tag --list $env:TAG) { throw 'This tag already exists.' }
 
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.x
 
-      - name: Compute next version
-        id: ver
+      - name: Build Windows x64 ZIP
         shell: pwsh
-        run: |
-          git fetch --tags --force
-          # 1 + null = 1 when no tags exist yet
-          $n = 1 + ((git tag --list 'v*' | ForEach-Object { [int]$_.Substring(1) } | Measure-Object -Maximum).Maximum)
-          "n=$n" >> $env:GITHUB_OUTPUT
+        run: ./build-zip.ps1
 
-      - name: Bump version in Version.cs
-        shell: pwsh
-        run: |
-          $path = "Version.cs"
-          $content = (Get-Content $path -Raw) -replace 'public const string Version = "\d+";', ('public const string Version = "${{ steps.ver.outputs.n }}";')
-          Set-Content $path $content -NoNewline
-
-      - name: Build
-        shell: pwsh
-        run: ./build-installer.ps1
-
-      - name: Commit version bump
-        shell: pwsh
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Version.cs
-          git commit -m "version ${{ steps.ver.outputs.n }}"
-          git push
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
-          name: calcium-installer
-          path: calcium-installer/bin/Release/net11.0-windows/win-x64/publish/calcium-installer.exe
+          name: CalciumTray-win-x64
+          path: dist/calcium-win-x64.zip
+          if-no-files-found: error
 
-      - name: Create release
+      - name: Create draft for verification
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "v${{ steps.ver.outputs.n }}" "calcium-installer/bin/Release/net11.0-windows/win-x64/publish/calcium-installer.exe" --title "Version ${{ steps.ver.outputs.n }}" --generate-notes
+        run: gh release create $env:TAG dist/calcium-win-x64.zip --target $env:GITHUB_SHA --title "CalciumTray $env:TAG" --draft --generate-notes

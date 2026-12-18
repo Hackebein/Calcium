@@ -3,7 +3,11 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>driver_01calcium</AssemblyName>
-    <RootNamespace>Calcium</RootNamespace>
+    <RootNamespace>CalciumTray</RootNamespace>
+    <Product>CalciumTray</Product>
+    <AssemblyTitle>$(Product)</AssemblyTitle>
+    <Company>Hackebein</Company>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
     <ImplicitUsings>enable</ImplicitUsings>
     <PublishAot>true</PublishAot>
     <IsAotCompatible>true</IsAotCompatible>
@@ -12,14 +16,9 @@
     <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
 
-  <Target Name="GenerateIcon" BeforeTargets="BeforeBuild">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\icon-gen.ps1&quot;" />
-  </Target>
-
   <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.CsWin32" Version="0.3.374" PrivateAssets="all" />
     <Compile Include="..\vendor\MinHook.NET\**\*.cs" />
-    <Compile Include="..\vendor\win32-simple-gui\src\*.cs" />
-    <Compile Include="..\Version.cs" />
   </ItemGroup>
 
 </Project>

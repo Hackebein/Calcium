@@ -110,7 +110,7 @@ public static unsafe class Provider
     [UnmanagedCallersOnly]
     static int InitImpl(void* self, void* context)
     {
-        Utilities.Log("Calcium init");
+        Utilities.Log("CalciumTray init");
         State.Current.ReadFromDisk();
         var drvContext = (DriverContext*)context;
         HookInjector.ArmPoseHook(drvContext);
@@ -122,7 +122,7 @@ public static unsafe class Provider
     [UnmanagedCallersOnly]
     static void CleanupImpl(void* self)
     {
-        Utilities.Log("Calcium cleanup");
+        Utilities.Log("CalciumTray cleanup");
         _frontend?.Dispose();
         _frontend = null;
     }
