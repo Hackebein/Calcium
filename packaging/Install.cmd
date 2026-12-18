@@ -40,7 +40,7 @@ for %%d in (bin\win64 settings) do if not exist "%dest%\%%d\" (
 for %%f in (%files%) do (
     copy /b /y "%src%\%%f" "%dest%\%%f" >nul || goto failed
 )
-echo Calcium installed. Start SteamVR and look for the Calcium tray icon.
+echo Calcium (Hackebein's Fork) installed. Start SteamVR and look for the Calcium tray icon.
 exit /b 0
 
 :remove

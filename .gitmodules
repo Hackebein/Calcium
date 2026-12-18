@@ -1,3 +1,0 @@
-[submodule "vendor/win32-simple-gui"]
-	path = vendor/win32-simple-gui
-	url = https://github.com/Hackebein/win32-simple-gui.git

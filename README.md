@@ -2,7 +2,7 @@
 
 <img src="img/logo.png" width="72" alt="Calcium">
 
-# Calcium Tray Edition
+# Calcium — Hackebein's Fork
 
 **[Download Calcium for Windows x64](https://github.com/Hackebein/Calcium/releases/latest/download/calcium-win-x64.zip)** · [Release notes](https://github.com/Hackebein/Calcium/releases/latest)
 
@@ -20,7 +20,7 @@ Already calibrated with the same mount? Calcium loads your saved settings automa
 
 ## Calibrate
 
-<img align="right" src="img/tray.png" width="272" alt="Calcium tray menu showing a calibrated tracker and correction speed set to 100%">
+<img align="right" src="img/tray.png" width="217" alt="Windows tray menu showing a calibrated tracker and correction speed set to 100%">
 
 1. Turn on the headset tracker. Open **Tracker** and select its serial number.
 2. Click **Calibrate**. Slowly turn around, tilt your head, and move up and down, side to side, and forward and back.
@@ -32,10 +32,10 @@ Calibrate again if the mount moves. Switching trackers keeps your last good cali
 
 ## Tray controls
 
-Left-click or right-click the icon to open the same menu.
+Left-click or right-click the icon to open the same menu. The screenshot shows the `tray` branch. In v2-tray.2, speed is adjusted with a slider.
 
 - **Tracker** lists connected trackers. Choose **Disable Space Correction** to pause correction without losing the saved calibration.
-- **Correction Speed** applies immediately. Start at 100%. Lower values smooth out adjustments. Higher values correct drift faster and may introduce overshoot.
+- **Correction Speed** shows the current percentage. Choose a preset to apply and save it immediately. Start at 100%. Lower values smooth out adjustments. Higher values correct drift faster and may introduce overshoot.
 - **Quit** stops correction until you restart SteamVR. Press **Esc** or click outside the menu to dismiss it and keep tracking.
 
 ## Troubleshooting
@@ -49,12 +49,7 @@ To remove Calcium, quit SteamVR and double-click `Uninstall.cmd` in the extracte
 <details>
 <summary>Build from source</summary>
 
-Use Windows x64, the .NET 11 SDK, and Visual Studio’s Desktop development with C++ workload. From a checkout of the `tray` branch, run these commands in PowerShell.
-
-```powershell
-git submodule update --init --recursive
-.\build-zip.ps1
-```
+Use Windows x64, the .NET 11 SDK, and Visual Studio’s Desktop development with C++ workload. Run `.\build-zip.ps1` in PowerShell from the `tray` branch.
 
 The build produces `dist\calcium-win-x64.zip` and prints its SHA-256 checksum. Extract the archive and follow the installation steps above.
 

@@ -22,7 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: recursive
           fetch-depth: 0
 
       - name: Check release tag
@@ -47,4 +46,4 @@ jobs:
 
       - name: Create draft for verification
         shell: pwsh
-        run: gh release create $env:TAG dist/calcium-win-x64.zip --target $env:GITHUB_SHA --title "Calcium Tray $env:TAG" --draft --generate-notes
+        run: gh release create $env:TAG dist/calcium-win-x64.zip --target $env:GITHUB_SHA --title "Calcium — Hackebein's Fork $env:TAG" --draft --generate-notes

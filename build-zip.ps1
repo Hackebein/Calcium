@@ -13,7 +13,6 @@ $files = [ordered]@{
     'Licenses/Calcium.md'                     = 'LICENSE.md'
     'Licenses/SharpDisasm.txt'                = 'packaging\SharpDisasm.txt'
     'Licenses/MinHook.NET.txt'                = 'vendor\minhook.net\LICENSE'
-    'Licenses/win32-simple-gui.md'            = 'vendor\win32-simple-gui\LICENSE.md'
 }
 
 # Explicit entries keep debug symbols and leftovers from older builds out of releases.

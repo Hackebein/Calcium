@@ -1,25 +1,32 @@
 using System.Drawing;
-using Win32.SimpleGui;
-using static Win32.SimpleGui.NativeBindings;
+using Windows.Win32.Foundation;
+using Windows.Win32.UI.HiDpi;
+using Windows.Win32.UI.Shell;
+using Windows.Win32.UI.WindowsAndMessaging;
+using static Windows.Win32.PInvoke;
+using static Windows.Win32.UI.Shell.NOTIFY_ICON_DATA_FLAGS;
+using static Windows.Win32.UI.Shell.NOTIFY_ICON_MESSAGE;
+using static Windows.Win32.UI.WindowsAndMessaging.MENU_ITEM_FLAGS;
+using static Windows.Win32.UI.WindowsAndMessaging.MESSAGEBOX_STYLE;
+using static Windows.Win32.UI.WindowsAndMessaging.TRACK_POPUP_MENU_FLAGS;
 
-public sealed partial class Frontend : IDisposable
+public sealed unsafe class Frontend : IDisposable
 {
-    const int Width = 272, Height = 248;
-    static readonly Color Surface = Color.FromArgb(249, 249, 250);
-    static readonly Color Ink = Color.FromArgb(30, 34, 41);
-    static readonly Color Muted = Color.FromArgb(94, 99, 108);
-    static readonly Color Accent = Color.FromArgb(0, 100, 177);
-    static readonly Color Hover = Color.FromArgb(226, 236, 247);
+    const uint TrayMessage = WM_APP + 1, CalibrationDone = WM_APP + 2;
+    const uint KeyboardSelect = NIN_SELECT | NINF_KEY;
+    const int RetryIcon = 1, RefreshStatus = 2;
+    // Speed commands use their percentage directly. Zero means the menu was dismissed.
+    const int Calibrate = 201, Quit = 202, Disable = 203, FirstTracker = 204;
+    static readonly int[] Presets = [1, 25, 50, 75, 100, 125, 150, 175, 200];
+    static readonly uint TaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
     readonly Thread _thread;
-    readonly ManualResetEventSlim _ready = new(false, 0);
-    volatile Window _window;
-    volatile bool _stopping;
-    bool _confirming, _speedChanged;
-    Label _dot, _status, _hint, _tracker, _arrow, _calibrate, _speedText, _quit;
-    Slider _speed;
-    int _highlight = -1;
-    (string Title, string Hint, Color Color, bool Ready) _lastStatus;
+    readonly ManualResetEventSlim _ready = new(false);
+    NOTIFYICONDATAW _icon;
+    HWND Window => _icon.hWnd;
+    HMENU _menu, _trackers;
+    string[] _serials;
+    string _status;
 
     public Frontend()
     {
@@ -30,194 +37,194 @@ public sealed partial class Frontend : IDisposable
 
     void Run()
     {
+        SUBCLASSPROC callback = WindowProc;
         try
         {
-            // Do not change DPI awareness for the SteamVR process.
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
-            Application.Scale = GetDpiForSystem() / 96f;
-            Application.EnableVisualStylesForCurrentThread();
-            using var icon = new Win32.SimpleGui.Icon(Icon.Data);
-            using var font = new Font("Segoe UI", 10);
-            using var heading = new Font("Segoe UI Semibold", 11);
-            using var small = new Font("Segoe UI", 9);
-            _window = new Window("Calcium", Width, Height, font, icon, initiallyVisible: false) { Background = Surface };
-            SetWindowLongPtrW(Hwnd, GWL_STYLE, unchecked((int)0x82000000)); // WS_POPUP | WS_CLIPCHILDREN
-            SetWindowLongPtrW(Hwnd, -20, (nint)WS_EX_COMPOSITED | 0x80); // WS_EX_TOOLWINDOW
-            SetWindowPos(Hwnd, 0, 0, 0, Application.ScaleDip(Width), Application.ScaleDip(Height),
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_FRAMECHANGED);
-            int roundCorners = 2;
-            DwmSetWindowAttribute(Hwnd, 33, ref roundCorners, sizeof(int));
-            BuildMenu(heading, small);
-            _window.OnNativeMessage = HandleWindowMessage;
-            _window.OnCloseRequest = () =>
+            // A hidden top-level window receives Explorer's TaskbarCreated broadcast.
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+            _icon = new()
             {
-                if (_stopping) return true;
-                HidePopup();
-                return false;
+                cbSize = (uint)sizeof(NOTIFYICONDATAW),
+                hWnd = CreateWindowEx(WINDOW_EX_STYLE.WS_EX_TOOLWINDOW, "STATIC", "Calcium", WINDOW_STYLE.WS_POPUP, 0, 0, 0, 0),
+                uID = 1,
+                uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+                uCallbackMessage = TrayMessage,
+                // The SDK embeds ApplicationIcon as resource 32512 (IDI_APPLICATION).
+                hIcon = LoadIcon(GetModuleHandle("driver_01calcium.dll"), IDI_APPLICATION),
+                szTip = "Calcium — Hackebein's Fork",
+                Anonymous = { uVersion = NOTIFYICON_VERSION_4 }
             };
+            if (Window.IsNull || !SetWindowSubclass(Window, callback, 1, 0))
+                throw new InvalidOperationException("Could not create the tray message window.");
+
             State.Current.OnCalibrationComplete += NotifyCompletion;
             RegisterIcon();
             _ready.Set();
-            Utilities.Log("Calcium tray ready.");
-
-            while (GetMessageW(out var msg, 0, 0, 0) > 0)
-            {
-                if (msg.Message == 0x100 && HandleKey((int)msg.WParam)) continue; // WM_KEYDOWN
-                if (msg.Message == 0x200) // WM_MOUSEMOVE
-                    Highlight(msg.Hwnd == _tracker.Hwnd || msg.Hwnd == _arrow.Hwnd ? 0
-                        : msg.Hwnd == _calibrate.Hwnd && !_calibrate.Disabled ? 1
-                        : msg.Hwnd == _speed.Hwnd ? 2 : msg.Hwnd == _quit.Hwnd ? 3 : -1);
-                TranslateMessage(ref msg);
-                DispatchMessageW(ref msg);
-                if (!Window.AnyElements) break;
-            }
+            while (IsWindow(Window) && GetMessage(out var msg, default, 0, 0) > 0) DispatchMessage(msg);
         }
         catch (Exception ex) { Utilities.Log($"Tray error: {ex}"); }
         finally
         {
             State.Current.OnCalibrationComplete -= NotifyCompletion;
-            if (_window != null && Window.AnyElements) DestroyWindow(Hwnd);
+            Shell_NotifyIcon(NIM_DELETE, _icon);
+            if (IsWindow(Window))
+            {
+                RemoveWindowSubclass(Window, callback, 1);
+                DestroyWindow(Window);
+            }
             State.Current.Stop();
-            _window = null;
             _ready.Set();
         }
     }
 
-    void BuildMenu(Font heading, Font small)
+    void RegisterIcon()
     {
-        var items = _window.Children;
-        Label Text(string text, int x, int y, int width, int height, Font font = null, Alignment align = Alignment.Left)
-            => items.Add(new Label(text, align, centerVertically: true)
-            {
-                X = x, Y = y, Width = width, Height = height, Font = font, Foreground = Ink, Background = Surface
-            });
-        void Rule(int y) => items.Add(new Panel(12, y, Width - 24, 1, Color.FromArgb(221, 224, 229)));
-
-        _dot = Text("●", 17, 9, 18, 24);
-        _status = Text("", 35, 9, 220, 24, heading);
-        _hint = Text("", 17, 31, 240, 20, small);
-        _hint.Foreground = Muted;
-        Rule(59);
-        _tracker = Text("  Tracker", 8, 64, 224, 32);
-        _arrow = Text("›", 232, 64, 32, 32, heading, Alignment.Center);
-        _tracker.OnClick = _arrow.OnClick = _ => ChooseTracker();
-        _calibrate = Text("  Calibrate", 8, 96, 256, 32);
-        _calibrate.OnClick = _ => Calibrate();
-        Rule(132);
-        Text("Correction Speed", 17, 141, 160, 23);
-        _speedText = Text("", 181, 141, 74, 23, align: Alignment.Right);
-        _speedText.Foreground = Accent;
-        _speed = items.Add(new Slider { X = 13, Y = 168, Width = 246, Height = 27 });
-        _speed.Min = 1;
-        _speed.Max = 200;
-        _speed.Value = State.Current.Speed;
-        _speedText.SetText($"{State.Current.Speed}%");
-        _speed.OnValueChanged += (_, value) =>
+        if (Shell_NotifyIcon(NIM_MODIFY, _icon) ||
+            (Shell_NotifyIcon(NIM_ADD, _icon) && Shell_NotifyIcon(NIM_SETVERSION, _icon)))
+            KillTimer(Window, RetryIcon);
+        else
         {
-            State.Current.Speed = (int)value;
-            _speedText.SetText($"{value}%");
-            _speedChanged = true;
-            SetTimer(Hwnd, SaveSpeed, 500, 0);
-        };
-        Rule(199);
-        _quit = Text("  Quit", 8, 206, 256, 34);
-        _quit.OnClick = _ => Quit();
-        _window.Arrange();
+            Shell_NotifyIcon(NIM_DELETE, _icon);
+            SetTimer(Window, RetryIcon, 2000);
+        }
     }
 
-    void FlushSpeed()
+    void NotifyCompletion() => PostMessage(Window, CalibrationDone, 0, 0);
+
+    LRESULT WindowProc(HWND hwnd, uint message, WPARAM wParam, LPARAM lParam, nuint id, nuint data)
     {
-        if (!_speedChanged) return;
-        _speedChanged = false;
-        KillTimer(Hwnd, SaveSpeed);
-        State.Current.WriteToDisk();
+        try
+        {
+            if (message == TaskbarCreated && message != 0) RegisterIcon();
+            switch (message)
+            {
+                case TrayMessage when _menu.IsNull && (uint)lParam.Value >> 16 == _icon.uID:
+                    uint action = (ushort)lParam.Value;
+                    if (action is WM_LBUTTONUP or WM_CONTEXTMENU or NIN_SELECT or KeyboardSelect)
+                        ShowMenu();
+                    break;
+                case WM_INITMENUPOPUP when wParam.Value == (nuint)_trackers.Value:
+                    UpdateTrackers();
+                    break;
+                case WM_TIMER when wParam.Value == RetryIcon: RegisterIcon(); break;
+                case WM_TIMER when wParam.Value == RefreshStatus: UpdateStatus(); break;
+                case CalibrationDone:
+                    MessageBeep(MB_ICONINFORMATION);
+                    UpdateStatus();
+                    break;
+                case WM_CLOSE:
+                    if (!_menu.IsNull) EndMenu();
+                    break;
+            }
+        }
+        catch (Exception ex) { Utilities.Log($"Tray error: {ex.Message}"); }
+        return DefSubclassProc(hwnd, message, wParam, lParam);
     }
 
     void UpdateStatus()
     {
+        if (_menu.IsNull) return;
         var state = State.Current;
         var target = state.Target;
-        var warning = Color.FromArgb(179, 105, 0);
-        (string Title, string Hint, Color Color, bool Ready) status = target == null ? ("Correction disabled", "Select the tracker on your headset.", Muted, false)
-            : !state.Available(target.Serial) ? ("Waiting for tracker", target.Serial, warning, false)
-            : target.Calibration is { } samples ? ($"Calibrating {samples.CollectedSampleCount * 100 / Calibration.MaxSamples}%",
-                "Slowly turn, tilt and move your head.", Accent, false)
-            : target.Mount == null ? ("Calibration needed", target.Serial, warning, true)
-            : ("Calibrated", target.Serial, Color.FromArgb(19, 133, 79), true);
-        if (_lastStatus == status) return;
-        _lastStatus = status;
-        _dot.Foreground = status.Color;
-        InvalidateRect(_dot.Hwnd, 0, true);
-        _status.SetText($"{status.Title}");
-        _hint.SetText($"{status.Hint}");
-        _calibrate.Disabled = !status.Ready;
-        if (_calibrate.Disabled && _highlight == 1) Highlight(-1);
+        bool available = target != null && state.Available(target.Serial);
+        string status = target switch
+        {
+            null => "Correction disabled",
+            _ when !available => "Waiting for tracker",
+            { Calibration: { } samples } => $"Calibrating {samples.CollectedSampleCount * 100 / Calibration.MaxSamples}% — Slowly turn and tilt your head",
+            { Mount: null } => "Calibration needed",
+            _ => "Calibrated"
+        };
+        if (status == _status) return;
+        _status = status;
+        ModifyMenu(_menu, 0, MF_BYPOSITION | MF_GRAYED, 0, status);
+        EnableMenuItem(_menu, Calibrate, available && target.Calibration == null ? MF_ENABLED : MF_GRAYED);
     }
 
-    void Calibrate()
+    void UpdateTrackers()
     {
-        State.Current.StartCalibration(); // rechecks the tracker even if the menu is stale
-        UpdateStatus();
+        // Take a fresh snapshot when the submenu opens, then keep the IDs stable until selection.
+        var state = State.Current;
+        var selected = state.Target?.Serial;
+        _serials = state.Devices.Values.Where(d => d.IsTracker).Select(d => d.SerialNumber)
+            .Distinct().Order(StringComparer.Ordinal).ToArray();
+        while (DeleteMenu(_trackers, 0, MF_BYPOSITION)) { }
+        for (int i = 0; i < _serials.Length; i++)
+            AppendMenu(_trackers, _serials[i] == selected ? MF_CHECKED : 0, (nuint)(FirstTracker + i),
+                _serials[i].Replace("&", "&&") + " (Tracker)");
+        if (_serials.Length == 0) AppendMenu(_trackers, MF_GRAYED, 0, "No trackers connected");
+        AppendMenu(_trackers, MF_SEPARATOR, 0);
+        AppendMenu(_trackers, selected == null ? MF_CHECKED : 0, Disable, "Disable Space Correction");
     }
 
-    void NotifyCompletion() => PostMessageW(Hwnd, CalibrationDone, 0, 0);
-
-    void Quit()
+    void ShowMenu()
     {
-        _confirming = true;
-        bool quit = _window.MessageBox("Quit Calcium",
-            "Quit Calcium? Tracking correction will stop until you restart SteamVR.",
-            _window.Icon, MessageBoxIcon.Question);
-        _confirming = false;
-        if (quit)
+        var state = State.Current;
+        var id = new NOTIFYICONIDENTIFIER { cbSize = (uint)sizeof(NOTIFYICONIDENTIFIER), hWnd = Window, uID = _icon.uID };
+        Point anchor;
+        if (Shell_NotifyIconGetRect(id, out var rect).Succeeded) anchor = new(rect.right - 1, rect.top);
+        else if (!GetCursorPos(out anchor)) return;
+
+        _menu = CreatePopupMenu();
+        if (_menu.IsNull) return;
+        try
         {
-            _stopping = true;
-            _window.Dispose();
+            AppendMenu(_menu, MF_GRAYED, 0, "");
+            AppendMenu(_menu, MF_SEPARATOR, 0);
+            _trackers = Submenu("Tracker");
+            AppendMenu(_menu, 0, Calibrate, "Calibrate");
+            var speeds = Submenu($"Correction Speed\t{state.Speed}%");
+            foreach (int speed in Presets.Append(state.Speed).Distinct().Order())
+                AppendMenu(speeds, speed == state.Speed ? MF_CHECKED : 0, (nuint)speed, $"{speed}%");
+            AppendMenu(_menu, MF_SEPARATOR, 0);
+            AppendMenu(_menu, 0, Quit, "Quit");
+
+            SetForegroundWindow(Window);
+            SetTimer(Window, RefreshStatus, 250);
+            int command;
+            do
+            {
+                UpdateStatus();
+                command = TrackPopupMenu(_menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_WORKAREA,
+                    anchor.X, anchor.Y, Window);
+                if (command == Calibrate) state.StartCalibration();
+            } while (command == Calibrate && IsWindow(Window));
+
+            if (command >= FirstTracker) state.Select(_serials[command - FirstTracker]);
+            else if (command == Disable) state.Select(null);
+            else if (command is >= 1 and <= 200)
+            {
+                state.Speed = command;
+                state.WriteToDisk();
+            }
+            else if (command == Quit && MessageBox(Window,
+                "Quit Calcium? Tracking correction will stop until you restart SteamVR.",
+                "Quit Calcium", MB_OKCANCEL | MB_ICONQUESTION) == MESSAGEBOX_RESULT.IDOK)
+                PostMessage(Window, WM_CLOSE, 0, 0);
         }
-        else if (!_stopping) HidePopup();
+        finally
+        {
+            KillTimer(Window, RefreshStatus);
+            DestroyMenu(_menu); // Also destroys the two submenus.
+            _menu = _trackers = default;
+            _status = null;
+            PostMessage(Window, WM_NULL, 0, 0);
+            Shell_NotifyIcon(NIM_SETFOCUS, _icon);
+        }
     }
 
-    void Highlight(int index)
+    HMENU Submenu(string label)
     {
-        if (_highlight == index) return;
-        _highlight = index;
-        _tracker.Background = _arrow.Background = index == 0 ? Hover : Surface;
-        _calibrate.Background = index == 1 ? Hover : Surface;
-        _quit.Background = index == 3 ? Hover : Surface;
-    }
-
-    bool HandleKey(int key)
-    {
-        if (key == 27) // Escape
-        {
-            HidePopup();
-            var data = IconData();
-            unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &data); }
-        }
-        else if (key is 9 or 38 or 40) // Tab, Up, Down
-        {
-            int delta = key == 38 || (key == 9 && GetKeyState(16) < 0) ? -1 : 1;
-            int next = _highlight < 0 ? (delta == 1 ? 0 : 3) : (_highlight + delta + 4) % 4;
-            if (next == 1 && _calibrate.Disabled) next += delta;
-            Highlight(next);
-            SetFocus(next == 2 ? _speed.Hwnd : Hwnd);
-        }
-        else if (key == 39 && _highlight == 0) ChooseTracker();
-        else if (key is 13 or 32)
-        {
-            if (_highlight == 0) ChooseTracker();
-            else if (_highlight == 1) Calibrate();
-            else if (_highlight == 3) Quit();
-        }
-        else return false;
-        return true;
+        var menu = CreatePopupMenu();
+        if (!menu.IsNull && AppendMenu(_menu, MF_POPUP, (nuint)menu.Value, label)) return menu;
+        if (!menu.IsNull) DestroyMenu(menu);
+        throw new InvalidOperationException($"Could not create the {label} submenu.");
     }
 
     public void Dispose()
     {
         _ready.Wait();
-        _stopping = true;
-        _window?.Dispose();
+        if (_thread.IsAlive && !Window.IsNull) PostMessage(Window, WM_CLOSE, 0, 0);
         _thread.Join();
     }
 }
