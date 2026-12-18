@@ -4,7 +4,7 @@
 
 # CalciumTray
 
-**[Download CalciumTray for Windows x64](https://github.com/Hackebein/Calcium/releases/latest/download/calcium-win-x64.zip)** · [Release notes](https://github.com/Hackebein/Calcium/releases/latest)
+**[Download CalciumTray for Windows x64](https://github.com/Hackebein/CalciumTray/releases/latest/download/calcium-win-x64.zip)** · [Release notes](https://github.com/Hackebein/CalciumTray/releases/latest)
 
 </div>
 

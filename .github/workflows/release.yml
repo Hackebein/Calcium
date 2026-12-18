@@ -14,7 +14,7 @@ concurrency: release
 
 jobs:
   release:
-    if: github.repository == 'Hackebein/Calcium' && github.ref == 'refs/heads/tray'
+    if: github.repository == 'Hackebein/CalciumTray' && github.ref == 'refs/heads/tray'
     runs-on: windows-latest
     env:
       TAG: ${{ inputs.tag }}
