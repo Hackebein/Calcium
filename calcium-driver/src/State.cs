@@ -20,18 +20,38 @@ public class State
     public static State Current { get; } = new();
     public readonly PoseHandler PoseHandler = new();
     public readonly ConcurrentDictionary<uint, Device> Devices = new();
-    public volatile Tracker Target;
-    public volatile int Speed = 100;
+    readonly Lock _gate = new();
+    readonly Settings _settings = new();
+    volatile Tracker _target;
+
+    public Tracker Target => _target;
+    public int Speed => _settings.Speed;
     public float SpeedFactor => Speed / 100f;
-    public volatile bool CalibrateScale;
+    public bool CalibrateScale => _settings.CalibrateScale;
     public event Action OnCalibrationComplete;
 
-    // Only a completed solve can replace the last known good mount on disk.
-    readonly Lock _settingsGate = new();
-    Mount _saved;
+    // Always start a fresh session. Only the matching tracker can use the saved mount.
+    void ResetTracker(string serial)
+    {
+        var mount = _settings.SavedMount;
+        _target = string.IsNullOrEmpty(serial) ? null
+            : new Tracker(serial, mount?.Serial == serial ? mount : null);
+    }
 
-    Tracker ForSerial(string serial) => string.IsNullOrEmpty(serial) ? null
-        : new Tracker(serial, _saved?.Serial == serial ? _saved : null);
+    public void ReadFromDisk()
+    {
+        using var guard = _gate.EnterScope();
+        if (!_settings.TryLoad(out var selected)) return;
+        ResetTracker(selected);
+        Utilities.Log($"Settings loaded. Speed {Speed}%, calibrated mount selected: {Target?.Mount != null}.");
+    }
+
+    public void SetSpeed(int percent)
+    {
+        using var guard = _gate.EnterScope();
+        _settings.Speed = percent;
+        _settings.Save(Target?.Serial);
+    }
 
     Device ConnectedTracker(string serial)
     {
@@ -40,54 +60,53 @@ public class State
         return null;
     }
 
-    public bool Available(string serial) => !string.IsNullOrEmpty(ConnectedTracker(serial)?.TrackingSpace);
+    public (Tracker Target, bool Available, bool CanCalibrate) GetTrackerStatus()
+    {
+        var target = Target;
+        bool available = target != null && !string.IsNullOrEmpty(ConnectedTracker(target.Serial)?.TrackingSpace);
+        return (target, available, available && target.Calibration == null);
+    }
 
     public void Select(string serial)
     {
-        lock (_settingsGate)
-        {
-            if (serial != null && ConnectedTracker(serial) == null) return;
-            if (Target?.Serial == serial) return;
-            Target = ForSerial(serial);
-            WriteToDisk();
-        }
+        using var guard = _gate.EnterScope();
+        if (serial != null && ConnectedTracker(serial) == null) return;
+        if (Target?.Serial == serial) return;
+        ResetTracker(serial);
+        _settings.Save(serial);
     }
 
     public void StartCalibration()
     {
-        lock (_settingsGate)
-        {
-            var current = Target;
-            if (current == null || current.Calibration != null || !Available(current.Serial)) return;
-            Target = new Tracker(current.Serial, calibration: new Calibration());
-            Utilities.Log("Calibration started.");
-        }
+        using var guard = _gate.EnterScope();
+        var (current, _, canCalibrate) = GetTrackerStatus();
+        if (!canCalibrate) return;
+        _target = new Tracker(current.Serial, calibration: new Calibration());
+        Utilities.Log("Calibration started.");
     }
 
     internal void FinishCalibration(Tracker session, Matrix4x4 offset, bool gravityAligned)
     {
-        lock (_settingsGate)
+        using var guard = _gate.EnterScope();
+        if (Target != session) return;
+        if (offset.IsIdentity || !Matrix4x4.Decompose(offset, out var scale, out var rotation, out var translation)
+            || !float.IsFinite(scale.LengthSquared() + rotation.LengthSquared() + translation.LengthSquared()))
         {
-            if (Target != session) return;
-            if (offset.IsIdentity || !Matrix4x4.Decompose(offset, out var scale, out var rotation, out var translation)
-                || !float.IsFinite(scale.LengthSquared() + rotation.LengthSquared() + translation.LengthSquared()))
-            {
-                Target = ForSerial(session.Serial);
-                Utilities.Log("Invalid calibration. Keeping the last successful mount.");
-                return;
-            }
-
-            _saved = new Mount(session.Serial, offset, gravityAligned);
-            Target = ForSerial(session.Serial);
-            Utilities.Log($"Calibration complete. Scale: {scale}, rotation: {Utilities.EulerAngles(rotation)}, translation: {translation}");
-            WriteToDisk();
-            OnCalibrationComplete?.Invoke();
+            ResetTracker(session.Serial);
+            Utilities.Log("Invalid calibration. Keeping the last successful mount.");
+            return;
         }
+
+        _settings.SavedMount = new Mount(session.Serial, offset, gravityAligned);
+        ResetTracker(session.Serial);
+        Utilities.Log($"Calibration complete. Scale: {scale}, rotation: {Utilities.EulerAngles(rotation)}, translation: {translation}");
+        _settings.Save(session.Serial);
+        OnCalibrationComplete?.Invoke();
     }
 
     public void Stop()
     {
-        lock (_settingsGate) Target = null; // Only the running session stops on Quit.
+        lock (_gate) _target = null; // Only the running session stops on Quit.
     }
 
     public void InsertDevice(uint id)
@@ -103,75 +122,13 @@ public class State
     public void RemoveDevice(uint id)
     {
         if (!Devices.TryRemove(id, out var device)) return;
-        lock (_settingsGate)
+        lock (_gate)
         {
             // Never combine samples from before and after a disconnect.
             if (Target?.Calibration != null && Target.Serial == device.SerialNumber)
-                Target = ForSerial(device.SerialNumber);
+                ResetTracker(device.SerialNumber);
         }
         Utilities.Log("Device disconnected: " + id);
-    }
-
-    public void WriteToDisk()
-    {
-        lock (_settingsGate)
-        {
-            var path = Path.Combine(Utilities.GetDataPath(), "settings.ini");
-            var temporary = path + ".tmp";
-            try
-            {
-                File.WriteAllLines(temporary, [
-                    $"TargetSerialNumber = {Target?.Serial}",
-                    $"CalibratedSerialNumber = {_saved?.Serial}",
-                    $"ActiveOffset = {Utilities.SerializeMatrix(_saved?.Offset ?? Matrix4x4.Identity)}",
-                    $"GravityAligned = {_saved?.GravityAligned ?? false}",
-                    $"Speed = {Speed}",
-                    $"CalibrateScale = {CalibrateScale}"
-                ]);
-                File.Move(temporary, path, overwrite: true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Utilities.Log($"Could not save settings: {ex.Message}");
-            }
-        }
-    }
-
-    public void ReadFromDisk()
-    {
-        var path = Path.Combine(Utilities.GetDataPath(), "settings.ini");
-        if (!File.Exists(path)) return;
-        try
-        {
-            string selected = null, calibrated = null;
-            var offset = Matrix4x4.Identity;
-            bool gravity = false;
-            foreach (var line in File.ReadLines(path))
-            {
-                var parts = line.Split('=', 2, StringSplitOptions.TrimEntries);
-                if (parts.Length != 2) continue;
-                var value = parts[1];
-                switch (parts[0])
-                {
-                    case "TargetSerialNumber": selected = value; break;
-                    case "CalibratedSerialNumber": calibrated = value; break;
-                    case "ActiveOffset": offset = Utilities.DeserializeMatrix(value) ?? Matrix4x4.Identity; break;
-                    case "GravityAligned": bool.TryParse(value, out gravity); break;
-                    case "Speed" when int.TryParse(value, out var speed): Speed = Math.Clamp(speed, 1, 200); break;
-                    case "CalibrateScale": CalibrateScale = bool.TryParse(value, out var enabled) && enabled; break;
-                }
-            }
-
-            // Existing settings stored the mount against TargetSerialNumber.
-            calibrated ??= selected;
-            _saved = !offset.IsIdentity && !string.IsNullOrEmpty(calibrated) ? new Mount(calibrated, offset, gravity) : null;
-            Target = ForSerial(selected);
-            Utilities.Log($"Settings loaded. Speed {Speed}%, calibrated mount selected: {Target?.Mount != null}.");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Utilities.Log($"Could not read settings: {ex.Message}");
-        }
     }
 }
 

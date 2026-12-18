@@ -126,9 +126,7 @@ public sealed unsafe class Frontend : IDisposable
     void UpdateStatus()
     {
         if (_menu.IsNull) return;
-        var state = State.Current;
-        var target = state.Target;
-        bool available = target != null && state.Available(target.Serial);
+        var (target, available, canCalibrate) = State.Current.GetTrackerStatus();
         string status = target switch
         {
             null => "Correction disabled",
@@ -140,7 +138,7 @@ public sealed unsafe class Frontend : IDisposable
         if (status == _status) return;
         _status = status;
         ModifyMenu(_menu, 0, MF_BYPOSITION | MF_GRAYED, 0, status);
-        EnableMenuItem(_menu, Calibrate, available && target.Calibration == null ? MF_ENABLED : MF_GRAYED);
+        EnableMenuItem(_menu, Calibrate, canCalibrate ? MF_ENABLED : MF_GRAYED);
     }
 
     void UpdateTrackers()
@@ -194,11 +192,7 @@ public sealed unsafe class Frontend : IDisposable
 
             if (command >= FirstTracker) state.Select(_serials[command - FirstTracker]);
             else if (command == Disable) state.Select(null);
-            else if (command is >= 1 and <= 200)
-            {
-                state.Speed = command;
-                state.WriteToDisk();
-            }
+            else if (command is >= 1 and <= 200) state.SetSpeed(command);
             else if (command == Quit && MessageBox(Window,
                 QuitTitle + "? Tracking correction will stop until you restart SteamVR.",
                 QuitTitle, MB_OKCANCEL | MB_ICONQUESTION) == MESSAGEBOX_RESULT.IDOK)
